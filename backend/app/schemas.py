@@ -115,3 +115,74 @@ class ConverseResponse(BaseModel):
 
 class TTSPreviewRequest(BaseModel):
     text: str
+
+
+class FamilyProfileCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    relationship_label: str = Field(default="family", min_length=1, max_length=100)
+    instagram_handle: str = Field(min_length=1, max_length=100)
+    enabled: bool = True
+
+    @field_validator("instagram_handle")
+    @classmethod
+    def clean_handle(cls, value: str) -> str:
+        handle = value.strip().lstrip("@").strip("/")
+        if not handle or "/" in handle or " " in handle:
+            raise ValueError("Provide a valid Instagram username (without URL or spaces)")
+        return handle.lower()
+
+
+class FamilyProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    relationship_label: str | None = Field(default=None, min_length=1, max_length=100)
+    instagram_handle: str | None = Field(default=None, min_length=1, max_length=100)
+    enabled: bool | None = None
+
+    @field_validator("instagram_handle")
+    @classmethod
+    def clean_handle(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        handle = value.strip().lstrip("@").strip("/")
+        if not handle or "/" in handle or " " in handle:
+            raise ValueError("Provide a valid Instagram username (without URL or spaces)")
+        return handle.lower()
+
+
+class FamilyProfileOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    elder_id: int
+    name: str
+    relationship_label: str
+    instagram_handle: str
+    full_name: str
+    biography: str
+    enabled: bool
+    last_synced_at: datetime.datetime | None
+    created_at: datetime.datetime
+
+
+class FamilySocialPostOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    profile_id: int
+    elder_id: int
+    external_post_id: str
+    post_type: str
+    caption: str
+    post_url: str
+    posted_at: datetime.datetime | None
+    likes_count: int
+    comments_count: int
+    shared_with_elder_at: datetime.datetime | None
+    created_at: datetime.datetime
+
+
+class FamilySyncResult(BaseModel):
+    synced_profiles: int
+    new_posts: int
+    updated_posts: int
+    errors: list[str] = []

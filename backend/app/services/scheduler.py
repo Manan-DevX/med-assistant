@@ -126,9 +126,30 @@ def schedule_snooze(medication_id: int) -> None:
     )
 
 
+def _sync_family_social() -> None:
+    if not settings.apify_api_token:
+        return
+    from app.services.apify_service import sync_family_profiles
+
+    db = SessionLocal()
+    try:
+        sync_family_profiles(db)
+    except Exception:
+        pass
+    finally:
+        db.close()
+
+
 def start_scheduler() -> None:
     if not _scheduler.running:
         _scheduler.add_job(_check_due_medications, "interval", seconds=20, id="check_due_meds")
+        if settings.apify_api_token and settings.apify_sync_interval_minutes > 0:
+            _scheduler.add_job(
+                _sync_family_social,
+                "interval",
+                minutes=settings.apify_sync_interval_minutes,
+                id="sync_family_social",
+            )
         _scheduler.start()
 
 

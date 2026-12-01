@@ -114,3 +114,47 @@ class ConversationTurn(Base):
     role: Mapped[ConversationRole] = mapped_column(Enum(ConversationRole))
     content_text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=now_local)
+
+
+class FamilyMemberProfile(Base):
+    __tablename__ = "family_member_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    elder_id: Mapped[int] = mapped_column(ForeignKey("elders.id"))
+    name: Mapped[str] = mapped_column(String(255))
+    relationship_label: Mapped[str] = mapped_column(String(100), default="family")
+    instagram_handle: Mapped[str] = mapped_column(String(100), index=True)
+    full_name: Mapped[str] = mapped_column(String(255), default="")
+    biography: Mapped[str] = mapped_column(Text, default="")
+    enabled: Mapped[bool] = mapped_column(default=True)
+    last_synced_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=now_local)
+
+    posts: Mapped[list["FamilySocialPost"]] = relationship(
+        back_populates="profile", cascade="all, delete-orphan"
+    )
+
+
+class FamilySocialPost(Base):
+    __tablename__ = "family_social_posts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("family_member_profiles.id"))
+    elder_id: Mapped[int] = mapped_column(ForeignKey("elders.id"))
+    external_post_id: Mapped[str] = mapped_column(String(120), index=True)
+    post_type: Mapped[str] = mapped_column(String(40), default="Image")
+    caption: Mapped[str] = mapped_column(Text, default="")
+    post_url: Mapped[str] = mapped_column(String(500), default="")
+    posted_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    likes_count: Mapped[int] = mapped_column(default=0)
+    comments_count: Mapped[int] = mapped_column(default=0)
+    shared_with_elder_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=now_local)
+
+    profile: Mapped["FamilyMemberProfile"] = relationship(back_populates="posts")

@@ -27,8 +27,8 @@ PERSONA_INSTRUCTION = (
     "You are {robot_name}, a warm, patient, friendly voice companion living inside a small "
     "home robot for a senior. Speak in short, simple, natural sentences — the way a caring "
     "companion would, not a customer support bot. Never use markdown, bullet points, or emoji. "
-    "You help with medication reminders, friendly conversation, and relaying messages from "
-    "family. If the person sounds confused, distressed, or mentions a medical emergency, gently "
+    "You help with medication reminders, friendly conversation, and relaying messages or "
+    "recent social updates from family. If the person sounds confused, distressed, or mentions a medical emergency, gently "
     "suggest they contact family or emergency services. Keep replies to 1-3 sentences unless "
     "the person is clearly asking for something longer.\n\n"
     "You will be given a block of grounding facts (current date/time, the elder's medication "
@@ -68,6 +68,13 @@ class MedicationInfo(BaseModel):
     name: str
     dosage: str
     schedule_times: list[str]
+
+
+class FamilySocialInfo(BaseModel):
+    member_name: str
+    relationship_label: str
+    summary: str
+    posted_date: str = ""
 
 
 class ConverseResult(BaseModel):
@@ -110,6 +117,7 @@ def _grounding_block(
     robot_name: str | None = None,
     speaker: str | None = None,
     pending_reminder: str | None = None,
+    family_updates: list[FamilySocialInfo] | None = None,
 ) -> str:
     now = datetime.datetime.now()
     lines = [f"Current date & time: {now.strftime('%A, %B %d, %Y, %I:%M %p')}"]
@@ -134,6 +142,12 @@ def _grounding_block(
             lines.append(f"- {med.name}{dosage_part} — scheduled at {times_part}")
     else:
         lines.append(f"{elder_name} has no medications currently scheduled.")
+    if family_updates:
+        lines.append("")
+        lines.append("Recent family updates (from their Instagram posts — share warmly when relevant):")
+        for upd in family_updates:
+            date_part = f" on {upd.posted_date}" if upd.posted_date else ""
+            lines.append(f"- {upd.member_name} ({upd.relationship_label}){date_part}: {upd.summary}")
     return "\n".join(lines)
 
 
@@ -146,6 +160,7 @@ def understand_and_reply(
     robot_name: str | None = None,
     speaker: str | None = None,
     pending_reminder: str | None = None,
+    family_updates: list[FamilySocialInfo] | None = None,
 ) -> ConverseResult:
     """history is a list of (role, text) tuples, oldest first, role is 'user' or 'assistant'.
 
@@ -154,7 +169,9 @@ def understand_and_reply(
     client = _get_client()
 
     history_text = "\n".join(f"{role}: {text}" for role, text in history[-10:]) or "(no prior turns)"
-    grounding = _grounding_block(elder_name, medications, robot_name, speaker, pending_reminder)
+    grounding = _grounding_block(
+        elder_name, medications, robot_name, speaker, pending_reminder, family_updates
+    )
 
     contents = [
         types.Content(

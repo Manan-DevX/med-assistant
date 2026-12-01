@@ -16,6 +16,15 @@ class Settings(BaseSettings):
     # slower understand -> text -> TTS pipeline above.
     gemini_live_model: str = "gemini-3.8-live"
 
+    # Apify Instagram integration (optional; background-synced & cached in SQLite)
+    apify_api_token: str = ""
+    apify_instagram_actor: str = "apify~instagram-scraper"
+    apify_default_instagram_handle: str = ""
+    apify_default_family_name: str = ""
+    apify_default_relationship: str = "family"
+    apify_sync_interval_minutes: int = 360
+    apify_results_limit: int = 5
+
     database_url: str = "sqlite:///./eldercompanion.db"
 
     snooze_minutes: int = 10

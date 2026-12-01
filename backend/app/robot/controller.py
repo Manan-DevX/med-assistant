@@ -40,8 +40,8 @@ from app.robot.audio_dsp import SR, TTSCache, spk_frames
 from app.robot.config_store import VOLUME_HARD_CAP, config_store
 from app.robot.hub import DashboardHub, HubLogHandler
 from app.robot.link import T_JPG, T_JSON, T_LOG, T_MIC, T_SPK, RobotLink
-from app.services import scheduler as scheduler_service
-from app.services.gemini_service import EXPRESSIONS, MedicationInfo, synthesize_speech, understand_and_reply
+from app.services import apify_service, scheduler as scheduler_service
+from app.services.gemini_service import EXPRESSIONS, FamilySocialInfo, MedicationInfo, synthesize_speech, understand_and_reply
 from app.services.ws_manager import manager as companion_manager
 
 log = logging.getLogger("app.robot.controller")
@@ -570,11 +570,21 @@ class Controller:
                 .scalars()
                 .all()
             )
+            updates = apify_service.get_recent_family_updates(db, elder.id, limit=5)
             return {
                 "elder_id": elder.id,
                 "elder_name": self.config.get("elder_name") or elder.name,
                 "history": [(r.role.value, r.content_text) for r in reversed(rows)],
                 "meds": [MedicationInfo(name=m.name, dosage=m.dosage, schedule_times=m.schedule_times) for m in meds],
+                "family_updates": [
+                    FamilySocialInfo(
+                        member_name=u.member_name,
+                        relationship_label=u.relationship_label,
+                        summary=u.summary,
+                        posted_date=u.posted_at.strftime("%b %d") if u.posted_at else "",
+                    )
+                    for u in updates
+                ],
             }
         finally:
             db.close()
@@ -634,6 +644,7 @@ class Controller:
                     robot_name=self.config.get("robot_name"),
                     speaker=self._speaker_label(),
                     pending_reminder=pending_text,
+                    family_updates=ctx.get("family_updates"),
                 ),
                 45,
             )
@@ -686,6 +697,7 @@ class Controller:
             self._speaker_label(),
             pending_text,
             ctx["history"],
+            family_updates=ctx.get("family_updates"),
         )
         queue: asyncio.Queue[np.ndarray | None] = asyncio.Queue()
         self._live_expr_after = None
@@ -711,6 +723,28 @@ class Controller:
             confirmed.append(rem)
             return {"recorded": True}
 
+        async def on_family_updates(person_name: str | None) -> dict:
+            def _fetch() -> list[dict]:
+                db = SessionLocal()
+                try:
+                    updates = apify_service.get_recent_family_updates(
+                        db, ctx["elder_id"], person_name=person_name, limit=4
+                    )
+                    return [
+                        {
+                            "member": u.member_name,
+                            "relationship": u.relationship_label,
+                            "posted": u.posted_at.strftime("%b %d") if u.posted_at else "",
+                            "summary": u.summary,
+                        }
+                        for u in updates
+                    ]
+                finally:
+                    db.close()
+
+            items = await asyncio.to_thread(_fetch)
+            return {"updates": items}
+
         try:
             res = await asyncio.wait_for(
                 live.live_turn(
@@ -720,6 +754,7 @@ class Controller:
                     on_audio=queue.put_nowait,
                     on_expression=on_expression,
                     on_confirm=on_confirm,
+                    on_family_updates=on_family_updates,
                 ),
                 40,
             )
@@ -983,6 +1018,28 @@ class Controller:
         self.tone("hello")
         await asyncio.sleep(0.4)
         await self.say(self._greeting_text(person), expression="happy")
+        if not self.pending:
+            upd = await asyncio.to_thread(self._pop_unshared_family_update)
+            if upd is not None:
+                prompt_line = (
+                    f"By the way, your {upd.relationship_label} {upd.member_name} posted on Instagram "
+                    f"recently: {upd.summary}"
+                )
+                await self.say(prompt_line, expression="happy")
+
+    @staticmethod
+    def _pop_unshared_family_update() -> apify_service.FamilyUpdateInfo | None:
+        db = SessionLocal()
+        try:
+            elder = db.execute(select(Elder)).scalars().first()
+            if elder is None:
+                return None
+            upd = apify_service.get_next_unshared_update(db, elder.id)
+            if upd is not None:
+                apify_service.mark_update_shared(db, upd.post_id)
+            return upd
+        finally:
+            db.close()
 
     def _load_message(self, message_id: int) -> dict | None:
         db = SessionLocal()

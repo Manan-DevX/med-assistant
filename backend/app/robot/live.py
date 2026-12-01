@@ -22,6 +22,7 @@ from app.config import settings
 from app.robot.audio_dsp import SR, soft_clip
 from app.services.gemini_service import (
     EXPRESSIONS,
+    FamilySocialInfo,
     MedicationInfo,
     _get_client,
     _grounding_block,
@@ -85,8 +86,11 @@ def build_instruction(
     speaker: str,
     pending_reminder: str | None,
     history: list[tuple[str, str]],
+    family_updates: list[FamilySocialInfo] | None = None,
 ) -> str:
-    grounding = _grounding_block(elder_name, meds, robot_name, speaker, pending_reminder)
+    grounding = _grounding_block(
+        elder_name, meds, robot_name, speaker, pending_reminder, family_updates
+    )
     grounding = grounding.replace(
         "set confirms_pending_reminder to true", "call the confirm_medicine_taken tool"
     )
@@ -102,7 +106,7 @@ def build_instruction(
     )
 
 
-def _tools(with_confirm: bool) -> list[types.Tool]:
+def _tools(with_confirm: bool, with_family_updates: bool = False) -> list[types.Tool]:
     decls = [
         types.FunctionDeclaration(
             name="set_expression",
@@ -124,6 +128,25 @@ def _tools(with_confirm: bool) -> list[types.Tool]:
                 ),
             )
         )
+    if with_family_updates:
+        decls.append(
+            types.FunctionDeclaration(
+                name="get_family_updates",
+                description=(
+                    "Look up recent Instagram posts/updates from family members cached locally. "
+                    "Use when the person asks what a family member has been doing or posting."
+                ),
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "person_name": types.Schema(
+                            type="STRING",
+                            description="Optional family member name or relationship (e.g. granddaughter).",
+                        )
+                    },
+                ),
+            )
+        )
     return [types.Tool(function_declarations=decls)]
 
 
@@ -134,6 +157,7 @@ async def live_turn(
     on_audio: Callable[[np.ndarray], None],
     on_expression: Callable[[str], None],
     on_confirm: Callable[[], Awaitable[dict]],
+    on_family_updates: Callable[[str | None], Awaitable[dict]] | None = None,
     voice: str | None = None,
 ) -> LiveResult:
     """Runs one Live turn. on_audio receives 16 kHz int16 chunks for the speaker as they arrive."""
@@ -153,7 +177,7 @@ async def live_turn(
                 )
             )
         ),
-        tools=_tools(with_confirm),
+        tools=_tools(with_confirm, with_family_updates=on_family_updates is not None),
     )
     result = LiveResult()
     dsp = StreamingSpeakerDSP()
@@ -195,6 +219,9 @@ async def live_turn(
                         elif fc.name == "confirm_medicine_taken" and with_confirm:
                             resp = await on_confirm()
                             result.confirmed = bool(resp.get("recorded"))
+                        elif fc.name == "get_family_updates" and on_family_updates is not None:
+                            person_arg = (fc.args or {}).get("person_name")
+                            resp = await on_family_updates(str(person_arg) if person_arg else None)
                         else:
                             resp = {"ok": False, "error": "unknown tool"}
                         responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response=resp))

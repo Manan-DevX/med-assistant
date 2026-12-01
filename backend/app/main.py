@@ -11,7 +11,7 @@ from app.database import Base, SessionLocal, engine
 from app.robot.controller import controller as robot_controller
 from app.robot.router import router as robot_router
 from app.robot.router import ws_router as robot_ws_router
-from app.routers import auth, conversation, logs, messages, reminders, ws
+from app.routers import auth, conversation, family_social, logs, messages, reminders, ws
 from app.seed import run_seed
 from app.services.scheduler import start_scheduler, stop_scheduler
 
@@ -53,6 +53,7 @@ app.include_router(conversation.router)
 app.include_router(reminders.router)
 app.include_router(messages.router)
 app.include_router(logs.router)
+app.include_router(family_social.router)
 app.include_router(ws.router)
 app.include_router(robot_router)
 app.include_router(robot_ws_router)

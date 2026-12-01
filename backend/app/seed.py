@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.auth import hash_password
 from app.config import settings
-from app.models import Caregiver, Elder, Medication
+from app.models import Caregiver, Elder, FamilyMemberProfile, Medication
+from app.services.apify_service import normalize_instagram_handle
 
 
 def run_seed(db: Session) -> None:
@@ -54,5 +55,24 @@ def run_seed(db: Session) -> None:
                 ),
             ]
         )
+
+    default_handle = normalize_instagram_handle(settings.apify_default_instagram_handle)
+    if default_handle:
+        existing_profile = db.execute(
+            select(FamilyMemberProfile).where(
+                FamilyMemberProfile.elder_id == elder.id,
+                FamilyMemberProfile.instagram_handle == default_handle,
+            )
+        ).scalars().first()
+        if existing_profile is None:
+            db.add(
+                FamilyMemberProfile(
+                    elder_id=elder.id,
+                    name=settings.apify_default_family_name.strip() or default_handle,
+                    relationship_label=settings.apify_default_relationship.strip() or "family",
+                    instagram_handle=default_handle,
+                    enabled=True,
+                )
+            )
 
     db.commit()
