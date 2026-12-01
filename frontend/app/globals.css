@@ -42,3 +42,42 @@ body {
   color: var(--color-ink);
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
 }
+
+/* ---- Robot face mirror ---------------------------------------------------- */
+.sunny-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: sunny-blink 5.5s infinite;
+}
+
+@keyframes sunny-blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.08);
+  }
+}
+
+.sunny-breathe {
+  animation: sunny-breathe 4s ease-in-out infinite;
+}
+
+@keyframes sunny-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sunny-blink,
+  .sunny-breathe {
+    animation: none;
+  }
+}

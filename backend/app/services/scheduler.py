@@ -10,6 +10,20 @@ from app.services.ws_manager import manager
 
 _scheduler = BackgroundScheduler()
 
+# Called (from whatever thread delivered the reminder) with the reminder_due payload. The robot
+# controller registers here so it can speak the reminder; listeners must be thread-safe.
+_reminder_listeners: list = []
+
+
+def add_reminder_listener(fn) -> None:
+    if fn not in _reminder_listeners:
+        _reminder_listeners.append(fn)
+
+
+def remove_reminder_listener(fn) -> None:
+    if fn in _reminder_listeners:
+        _reminder_listeners.remove(fn)
+
 
 def _check_due_medications() -> None:
     now = now_local()
@@ -72,15 +86,19 @@ def deliver_reminder(db, medication: Medication) -> ReminderEvent:
     db.commit()
     db.refresh(event)
 
-    manager.broadcast_threadsafe(
-        {
-            "type": "reminder_due",
-            "event_id": event.id,
-            "medication_id": medication.id,
-            "medication_name": medication.name,
-            "dosage": medication.dosage,
-        }
-    )
+    payload = {
+        "type": "reminder_due",
+        "event_id": event.id,
+        "medication_id": medication.id,
+        "medication_name": medication.name,
+        "dosage": medication.dosage,
+    }
+    manager.broadcast_threadsafe(payload)
+    for listener in list(_reminder_listeners):
+        try:
+            listener(dict(payload))
+        except Exception:  # a robot hiccup must never break reminder delivery
+            pass
     return event
 
 

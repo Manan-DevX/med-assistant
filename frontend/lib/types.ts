@@ -71,3 +71,162 @@ export interface FamilyMessageEvent {
 }
 
 export type CompanionEvent = ReminderDueEvent | FamilyMessageEvent;
+
+// ---------------------------------------------------------------------------
+// Robot ("Sunny") — mirrors docs/PLAN.md sections 2–4.
+// ---------------------------------------------------------------------------
+
+export type RobotState = "offline" | "idle" | "listening" | "thinking" | "speaking";
+
+export type RobotExpression =
+  | "neutral"
+  | "happy"
+  | "sad"
+  | "surprised"
+  | "angry"
+  | "sleepy"
+  | "love"
+  | "thinking"
+  | "listening"
+  | "talking"
+  | "wink";
+
+export type RobotTone = "listen" | "ding" | "hello" | "error";
+
+export type ResetReason = "POWERON" | "BROWNOUT" | "SW" | "PANIC" | "WDT" | "OTHER";
+
+export type CameraRotation = 0 | 90 | 180 | 270;
+
+export interface RobotConfig {
+  robot_name: string;
+  elder_name: string;
+  wake_word_enabled: boolean;
+  serial_port: string;
+  baud: number;
+  volume: number;
+  mic_gain: number;
+  noise_floor: number;
+  vad_margin_db: number;
+  camera_rotation: CameraRotation;
+  camera_mirror: boolean;
+  pir_swap: boolean;
+  pir_enabled: boolean;
+  presence_timeout_s: number;
+  face_threshold: number;
+  strict_identity: boolean;
+  identity_grace_s: number;
+  greet_cooldown_s: number;
+  followup_window_s: number;
+  reminder_repeat_minutes: number;
+  reminder_max_attempts: number;
+  led_enabled: boolean;
+  setup_complete: boolean;
+}
+
+export interface PendingReminder {
+  event_id: number;
+  medication_name: string;
+  dosage: string;
+  attempt: number;
+}
+
+export interface RobotStatus {
+  connected: boolean;
+  port: string | null;
+  fw: string | null;
+  reset: ResetReason | string | null;
+  presence: boolean;
+  person: string | null;
+  face_score: number | null;
+  state: RobotState;
+  expression: RobotExpression | string;
+  pir: { left: boolean | number; right: boolean | number };
+  mic_level: number;
+  warm: boolean;
+  pending_reminder: PendingReminder | null;
+  config: Partial<RobotConfig>;
+  last_seen_at: string | null;
+}
+
+export interface FaceEntry {
+  name: string;
+  samples: number;
+  created_at: string;
+}
+
+export interface EnrollResult {
+  ok: boolean;
+  samples: number;
+  message: string;
+}
+
+export interface NoiseCalibration {
+  noise_floor: number;
+}
+
+export interface RobotStateEvent {
+  type: "robot_state";
+  status: RobotStatus;
+}
+
+export interface TranscriptEvent {
+  type: "transcript";
+  text: string;
+  person: string | null;
+}
+
+export interface ReplyEvent {
+  type: "reply";
+  text: string;
+  expression: string;
+}
+
+export interface RobotReminderDueEvent {
+  type: "reminder_due";
+  event_id: number;
+  medication_name: string;
+  dosage: string;
+  attempt: number;
+}
+
+export interface ReminderResultEvent {
+  type: "reminder_result";
+  event_id: number;
+  status: "confirmed" | "snoozed" | "missed";
+  by: "voice" | "button" | "dashboard" | "timeout";
+}
+
+export interface FaceEvent {
+  type: "face";
+  person: string | null;
+  score: number;
+}
+
+export interface EnrollProgressEvent {
+  type: "enroll_progress";
+  name: string;
+  samples: number;
+  target: number;
+}
+
+export interface WakeEvent {
+  type: "wake";
+  phrase: string;
+}
+
+export interface LogEvent {
+  type: "log";
+  level: "info" | "warn" | "error";
+  msg: string;
+}
+
+export type DashboardEvent =
+  | RobotStateEvent
+  | TranscriptEvent
+  | ReplyEvent
+  | RobotReminderDueEvent
+  | ReminderResultEvent
+  | FaceEvent
+  | EnrollProgressEvent
+  | WakeEvent
+  | LogEvent;

@@ -6,6 +6,14 @@ backend/*.db
 backend/.env
 backend/audio_uploads/*
 !backend/audio_uploads/.gitkeep
+# Robot: downloaded models (backend/download_models.py), enrolled faces (biometric — never commit), local config
+backend/models/
+backend/faces/
+backend/robot_config.json
+
+# Firmware build output
+firmware/**/build/
+files.zip
 
 # Node / frontend
 frontend/node_modules/
@@ -15,3 +23,6 @@ frontend/.env.local
 # OS
 .DS_Store
 Thumbs.db
+
+# Python bytecode anywhere
+__pycache__/

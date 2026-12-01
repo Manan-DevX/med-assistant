@@ -9,9 +9,12 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=BASE_DIR / ".env", extra="ignore")
 
     gemini_api_key: str = ""
-    gemini_text_model: str = "gemini-3.7-flash"
-    gemini_tts_model: str = "gemini-3.1-flash-tts-preview"
+    gemini_text_model: str = "gemini-3.1-flash-lite"
+    gemini_tts_model: str = "gemini-3.8-flash-lite-tts"
     gemini_tts_voice: str = "Kore"
+    # Real-time voice model used by the robot (streams speech back in ~2 s). Empty = use the
+    # slower understand -> text -> TTS pipeline above.
+    gemini_live_model: str = "gemini-3.8-live"
 
     database_url: str = "sqlite:///./eldercompanion.db"
 

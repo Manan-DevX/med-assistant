@@ -12,6 +12,17 @@ class ConnectionManager:
     def __init__(self) -> None:
         self._connections: list[WebSocket] = []
         self._loop: asyncio.AbstractEventLoop | None = None
+        # Sync callables invoked on the event loop for every broadcast event (the robot
+        # controller listens for family_message events here).
+        self._listeners: list = []
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Lets broadcast_threadsafe work even before any companion client has connected."""
+        self._loop = loop
+
+    def add_listener(self, fn) -> None:
+        if fn not in self._listeners:
+            self._listeners.append(fn)
 
     async def connect(self, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -23,6 +34,11 @@ class ConnectionManager:
             self._connections.remove(websocket)
 
     async def broadcast(self, event: dict[str, Any]) -> None:
+        for listener in list(self._listeners):
+            try:
+                listener(event)
+            except Exception:
+                pass
         dead = []
         for ws in self._connections:
             try:

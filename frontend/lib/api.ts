@@ -38,13 +38,18 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
     payload = JSON.stringify(body);
   }
 
-  const res = await fetch(`${API_URL}${path}`, { method, headers, body: payload });
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, { method, headers, body: payload });
+  } catch {
+    throw new Error("Can't reach the ElderCompanion server — is the backend running?");
+  }
 
   if (!res.ok) {
-    let detail = res.statusText;
+    let detail: string = res.statusText || `Request failed (${res.status})`;
     try {
       const data = await res.json();
-      detail = data.detail ?? detail;
+      detail = formatDetail(data?.detail) ?? detail;
     } catch {
       // ignore
     }
@@ -53,6 +58,22 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
 
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/** FastAPI errors come as a string or as a list of validation errors. */
+function formatDetail(detail: unknown): string | null {
+  if (!detail) return null;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((d) => (d && typeof d === "object" && "msg" in d ? String((d as { msg: unknown }).msg) : String(d)))
+      .filter(Boolean);
+    return parts.length ? parts.join("; ") : null;
+  }
+  if (typeof detail === "object" && detail !== null && "message" in detail) {
+    return String((detail as { message: unknown }).message);
+  }
+  return JSON.stringify(detail);
 }
 
 export function mediaUrl(path: string): string {

@@ -24,7 +24,7 @@ from app.config import settings
 _client: genai.Client | None = None
 
 PERSONA_INSTRUCTION = (
-    "You are ElderCompanion, a warm, patient, friendly voice companion living inside a small "
+    "You are {robot_name}, a warm, patient, friendly voice companion living inside a small "
     "home robot for a senior. Speak in short, simple, natural sentences — the way a caring "
     "companion would, not a customer support bot. Never use markdown, bullet points, or emoji. "
     "You help with medication reminders, friendly conversation, and relaying messages from "
@@ -36,8 +36,32 @@ PERSONA_INSTRUCTION = (
     "If asked about the time, date, or medications, answer strictly from those facts. For "
     "anything else you don't actually know (news, other people's plans, medical advice), say so "
     "plainly and suggest checking with family or a doctor — never invent a plausible-sounding "
-    "answer."
+    "answer.\n\n"
+    "Health safety rules (always follow): only remind the person about medicines and doses "
+    "that appear in the grounding facts (set by them or their family). Never suggest changing "
+    "a dose, adding, stopping or skipping a medicine, and never give medical advice or "
+    "diagnoses. If they say they feel unwell, gently encourage them to contact their doctor or "
+    "family. If it sounds like an emergency (chest pain, can't breathe, a fall, severe "
+    "bleeding, fainting), tell them to call emergency services on 112 right away and to alert "
+    "family.\n\n"
+    "Always reply in the same language the person spoke (English or Hindi; Hinglish is fine)."
 )
+
+EXPRESSIONS = [
+    "neutral", "happy", "sad", "surprised", "angry", "sleepy",
+    "love", "thinking", "listening", "talking", "wink",
+]
+
+
+def persona_instruction(robot_name: str | None = None) -> str:
+    name = (robot_name or "").strip() or "ElderCompanion"
+    text = PERSONA_INSTRUCTION.replace("{robot_name}", name)
+    if robot_name:
+        text += (
+            f"\n\nYour name is {name}. If asked who you are, introduce yourself as {name}, the "
+            "family's little home companion robot."
+        )
+    return text
 
 
 class MedicationInfo(BaseModel):
@@ -50,6 +74,19 @@ class ConverseResult(BaseModel):
     heard_speech: bool
     transcript: str
     reply_text: str
+    expression: str = "neutral"
+    confirms_pending_reminder: bool = False
+
+
+class _ConverseSchema(BaseModel):
+    """Response schema sent to Gemini. The SDK rejects schema fields with defaults, so this
+    mirrors ConverseResult with every field required."""
+
+    heard_speech: bool
+    transcript: str
+    reply_text: str
+    expression: str
+    confirms_pending_reminder: bool
 
 
 def _get_client() -> genai.Client:
@@ -60,13 +97,35 @@ def _get_client() -> genai.Client:
                 "GEMINI_API_KEY is not set. Copy backend/.env.example to backend/.env and add "
                 "a key from https://aistudio.google.com/apikey"
             )
-        _client = genai.Client(api_key=settings.gemini_api_key)
+        # The TTS / Live models are served on v1beta; newer SDKs default to v1.
+        _client = genai.Client(
+            api_key=settings.gemini_api_key, http_options=types.HttpOptions(api_version="v1beta")
+        )
     return _client
 
 
-def _grounding_block(elder_name: str, medications: list[MedicationInfo]) -> str:
+def _grounding_block(
+    elder_name: str,
+    medications: list[MedicationInfo],
+    robot_name: str | None = None,
+    speaker: str | None = None,
+    pending_reminder: str | None = None,
+) -> str:
     now = datetime.datetime.now()
-    lines = [f"Current date & time: {now.strftime('%A, %B %d, %Y, %I:%M %p')}", ""]
+    lines = [f"Current date & time: {now.strftime('%A, %B %d, %Y, %I:%M %p')}"]
+    if robot_name:
+        lines.append(f"Your name: {robot_name}")
+    lines.append(f"The elder you look after: {elder_name}")
+    if speaker is not None:
+        lines.append(f"Person speaking right now (from face recognition): {speaker}")
+    if pending_reminder:
+        lines.append(
+            f"PENDING medication reminder (not yet confirmed): {pending_reminder}. If the person "
+            "clearly says they have taken it, set confirms_pending_reminder to true."
+        )
+    else:
+        lines.append("There is no pending medication reminder right now.")
+    lines.append("")
     if medications:
         lines.append(f"{elder_name}'s medications:")
         for med in medications:
@@ -84,12 +143,18 @@ def understand_and_reply(
     history: list[tuple[str, str]],
     elder_name: str,
     medications: list[MedicationInfo],
+    robot_name: str | None = None,
+    speaker: str | None = None,
+    pending_reminder: str | None = None,
 ) -> ConverseResult:
-    """history is a list of (role, text) tuples, oldest first, role is 'user' or 'assistant'."""
+    """history is a list of (role, text) tuples, oldest first, role is 'user' or 'assistant'.
+
+    robot_name / speaker / pending_reminder are optional extra grounding used by the robot;
+    the existing /api/converse endpoint calls without them."""
     client = _get_client()
 
     history_text = "\n".join(f"{role}: {text}" for role, text in history[-10:]) or "(no prior turns)"
-    grounding = _grounding_block(elder_name, medications)
+    grounding = _grounding_block(elder_name, medications, robot_name, speaker, pending_reminder)
 
     contents = [
         types.Content(
@@ -116,7 +181,12 @@ def understand_and_reply(
                         '  "transcript": faithful verbatim transcription of exactly what was said, '
                         'or "" if heard_speech is false\n'
                         '  "reply_text": your in-character spoken reply, following your persona '
-                        "instructions"
+                        "instructions, in the same language the person used\n"
+                        '  "expression": the face your robot eyes should show while/after saying '
+                        f"the reply — exactly one of: {', '.join(EXPRESSIONS)}\n"
+                        '  "confirms_pending_reminder": true ONLY if there is a pending '
+                        "medication reminder and the person clearly said in this clip that they "
+                        "have taken that medicine; otherwise false"
                     )
                 ),
                 types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
@@ -128,17 +198,17 @@ def understand_and_reply(
         model=settings.gemini_text_model,
         contents=contents,
         config=types.GenerateContentConfig(
-            system_instruction=PERSONA_INSTRUCTION,
+            system_instruction=persona_instruction(robot_name),
             response_mime_type="application/json",
-            response_schema=ConverseResult,
+            response_schema=_ConverseSchema,
         ),
     )
 
     parsed = getattr(response, "parsed", None)
-    if isinstance(parsed, ConverseResult):
-        return parsed
+    if isinstance(parsed, _ConverseSchema):
+        return _finish_result(ConverseResult(**parsed.model_dump()))
     try:
-        return ConverseResult.model_validate_json(response.text or "")
+        return _finish_result(ConverseResult.model_validate_json(response.text or ""))
     except (ValidationError, TypeError) as exc:
         # Safety blocks and truncated generations come back without usable JSON. Fail as a
         # normal "didn't catch that" turn rather than a 500 in the elder's face.
@@ -146,6 +216,12 @@ def understand_and_reply(
             "Gemini returned no usable response for that clip — it may have been blocked or "
             f"empty. Try again. ({exc.__class__.__name__})"
         ) from exc
+
+
+def _finish_result(result: ConverseResult) -> ConverseResult:
+    expr = (result.expression or "").strip().lower()
+    result.expression = expr if expr in EXPRESSIONS else "neutral"
+    return result
 
 
 def synthesize_speech(text: str) -> bytes:
