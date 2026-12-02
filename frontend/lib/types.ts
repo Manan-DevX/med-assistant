@@ -230,3 +230,38 @@ export type DashboardEvent =
   | EnrollProgressEvent
   | WakeEvent
   | LogEvent;
+
+export interface FamilyMemberProfile {
+  id: number;
+  elder_id: number;
+  name: string;
+  relationship_label: string;
+  instagram_handle: string;
+  full_name: string;
+  biography: string;
+  enabled: boolean;
+  last_synced_at: string | null;
+  created_at: string;
+}
+
+export interface FamilySocialPost {
+  id: number;
+  profile_id: number;
+  elder_id: number;
+  external_post_id: string;
+  post_type: string;
+  caption: string;
+  post_url: string;
+  posted_at: string | null;
+  likes_count: number;
+  comments_count: number;
+  shared_with_elder_at: string | null;
+  created_at: string;
+}
+
+export interface FamilySyncResult {
+  synced_profiles: number;
+  new_posts: number;
+  updated_posts: number;
+  errors: string[];
+}

@@ -5,6 +5,7 @@ import { Send, X } from "lucide-react";
 import { apiFetch, mediaUrl } from "@/lib/api";
 import { Message } from "@/lib/types";
 import { RecorderButton } from "@/components/RecorderButton";
+import { FamilySocialPanel } from "@/components/FamilySocialPanel";
 
 export function MessagesPanel() {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -50,6 +51,8 @@ export function MessagesPanel() {
 
   return (
     <div className="flex flex-col gap-6">
+      <FamilySocialPanel />
+
       <form
         onSubmit={send}
         className="flex flex-col gap-3 rounded-3xl border border-line bg-surface p-5 shadow-sm"

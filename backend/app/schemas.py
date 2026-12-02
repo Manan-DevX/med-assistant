@@ -3,6 +3,7 @@ import datetime
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models import ConversationRole, MessageKind, ReminderStatus
+from app.services.apify_service import normalize_instagram_handle
 
 
 def _normalize_times(times: list[str]) -> list[str]:
@@ -126,10 +127,10 @@ class FamilyProfileCreate(BaseModel):
     @field_validator("instagram_handle")
     @classmethod
     def clean_handle(cls, value: str) -> str:
-        handle = value.strip().lstrip("@").strip("/")
-        if not handle or "/" in handle or " " in handle:
-            raise ValueError("Provide a valid Instagram username (without URL or spaces)")
-        return handle.lower()
+        handle = normalize_instagram_handle(value)
+        if not handle or " " in handle:
+            raise ValueError("Provide a valid Instagram username or profile URL")
+        return handle
 
 
 class FamilyProfileUpdate(BaseModel):
@@ -143,10 +144,10 @@ class FamilyProfileUpdate(BaseModel):
     def clean_handle(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        handle = value.strip().lstrip("@").strip("/")
-        if not handle or "/" in handle or " " in handle:
-            raise ValueError("Provide a valid Instagram username (without URL or spaces)")
-        return handle.lower()
+        handle = normalize_instagram_handle(value)
+        if not handle or " " in handle:
+            raise ValueError("Provide a valid Instagram username or profile URL")
+        return handle
 
 
 class FamilyProfileOut(BaseModel):
