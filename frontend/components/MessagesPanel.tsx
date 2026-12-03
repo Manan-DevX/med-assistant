@@ -6,6 +6,7 @@ import { apiFetch, mediaUrl } from "@/lib/api";
 import { Message } from "@/lib/types";
 import { RecorderButton } from "@/components/RecorderButton";
 import { FamilySocialPanel } from "@/components/FamilySocialPanel";
+import { WhatsAppPanel } from "@/components/WhatsAppPanel";
 
 export function MessagesPanel() {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -51,6 +52,7 @@ export function MessagesPanel() {
 
   return (
     <div className="flex flex-col gap-6">
+      <WhatsAppPanel />
       <FamilySocialPanel />
 
       <form

@@ -2,10 +2,8 @@
 
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { CameraOff, Hourglass, LoaderCircle, Volume2 } from "lucide-react";
-import { MAX_VOLUME, levelToDb, micLevelToMeter, streamUrl } from "@/lib/robotApi";
+import { MAX_VOLUME, levelToDb, micLevelToMeter, snapshotUrl } from "@/lib/robotApi";
 import { RobotState } from "@/lib/types";
-
-const BLANK_GIF = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 
 export const cardClass = "rounded-3xl border border-line bg-surface p-5 shadow-sm";
 
@@ -45,96 +43,94 @@ interface LiveCameraProps {
 }
 
 export function LiveCamera({ show, streamKey, placeholder, overlay, className = "" }: LiveCameraProps) {
-  const [retry, setRetry] = useState(0);
-  const [failed, setFailed] = useState(false);
-  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (retryTimer.current) clearTimeout(retryTimer.current);
-    };
-  }, []);
-
-  function handleError(e: React.SyntheticEvent<HTMLImageElement>) {
-    if (e.currentTarget.src.startsWith("data:")) return; // our own teardown
-    setFailed(true);
-    if (retryTimer.current) clearTimeout(retryTimer.current);
-    retryTimer.current = setTimeout(() => {
-      setFailed(false);
-      setRetry((r) => r + 1);
-    }, 2000);
-  }
-
-  const key = `${streamKey}-${retry}`;
-
   return (
     <div
       className={`relative flex items-center justify-center overflow-hidden rounded-2xl bg-[#1f1b17] ${className}`}
     >
-      {show ? (
-        <>
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-[#bfb3a2]">
-            {failed ? (
-              <>
-                <CameraOff className="h-6 w-6" />
-                Camera unavailable — retrying…
-              </>
-            ) : (
-              <>
-                <LoaderCircle className="h-6 w-6 animate-spin" />
-                Connecting to camera…
-              </>
-            )}
-          </div>
-          <StreamImg
-            key={key}
-            src={streamUrl(key)}
-            hidden={failed}
-            onError={handleError}
-            onLoad={() => setFailed(false)}
-          />
-        </>
-      ) : (
-        placeholder
-      )}
+      {show ? <SnapshotFeed key={streamKey} /> : placeholder}
       {overlay}
     </div>
   );
 }
 
-function StreamImg({
-  src,
-  hidden,
-  onError,
-  onLoad,
-}: {
-  src: string;
-  hidden: boolean;
-  onError: (e: React.SyntheticEvent<HTMLImageElement>) => void;
-  onLoad: () => void;
-}) {
-  const ref = useRef<HTMLImageElement>(null);
+const FRAME_GAP_MS = 150; // pause between frames (~5 fps with the fetch time)
+const STALE_AFTER_MS = 4000; // no new frame for this long -> say so instead of a frozen picture
 
-  // Close the long-lived MJPEG connection when this element unmounts (re-key / hide).
+/**
+ * The live picture is a loop of single JPEG requests rather than one never-ending MJPEG
+ * response: every frame is an ordinary, short request, so a stalled or dropped connection
+ * can only ever cost one frame and the view recovers by itself.
+ */
+function SnapshotFeed() {
+  const [frame, setFrame] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
+
   useEffect(() => {
-    const el = ref.current;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastUrl: string | null = null;
+    let lastOk = Date.now();
+    let n = 0;
+
+    async function tick() {
+      if (!alive) return;
+      const ctrl = new AbortController();
+      const guard = setTimeout(() => ctrl.abort(), 3000);
+      try {
+        const res = await fetch(snapshotUrl(n++), { signal: ctrl.signal, cache: "no-store" });
+        if (!res.ok) throw new Error(String(res.status));
+        const url = URL.createObjectURL(await res.blob());
+        if (!alive) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        const old = lastUrl;
+        lastUrl = url;
+        lastOk = Date.now();
+        setFrame(url);
+        setStale(false);
+        if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+      } catch {
+        if (alive && Date.now() - lastOk > STALE_AFTER_MS) setStale(true);
+      } finally {
+        clearTimeout(guard);
+        if (alive) timer = setTimeout(tick, document.hidden ? 1000 : FRAME_GAP_MS);
+      }
+    }
+    tick();
+
     return () => {
-      if (el) el.src = BLANK_GIF;
+      alive = false;
+      if (timer) clearTimeout(timer);
+      if (lastUrl) URL.revokeObjectURL(lastUrl);
     };
   }, []);
 
   return (
-    // eslint-disable-next-line @next/next/no-img-element -- MJPEG stream can't go through next/image
-    <img
-      ref={ref}
-      src={src}
-      alt="Live view from the robot's camera"
-      onError={onError}
-      onLoad={onLoad}
-      className={`relative h-full w-full object-contain ${hidden ? "invisible" : ""}`}
-    />
+    <>
+      {(!frame || stale) && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1f1b17]/70 text-xs text-[#bfb3a2]">
+          {stale ? (
+            <>
+              <CameraOff className="h-6 w-6" />
+              Camera unavailable — retrying…
+            </>
+          ) : (
+            <>
+              <LoaderCircle className="h-6 w-6 animate-spin" />
+              Connecting to camera…
+            </>
+          )}
+        </div>
+      )}
+      {frame && (
+        // eslint-disable-next-line @next/next/no-img-element -- blob URL frames can't go through next/image
+        <img src={frame} alt="Live view from the robot's camera" className="relative h-full w-full object-contain" />
+      )}
+    </>
   );
 }
+
 
 // ---------------------------------------------------------------------------
 // Robot face mirror

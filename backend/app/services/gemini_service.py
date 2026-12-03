@@ -283,3 +283,57 @@ def synthesize_speech(text: str) -> bytes:
         wf.setframerate(24000)
         wf.writeframes(pcm_bytes)
     return buffer.getvalue()
+
+
+def describe_image(image_bytes: bytes, mime_type: str) -> str:
+    """One short spoken sentence describing a family photo (used for WhatsApp pictures)."""
+    client = _get_client()
+    response = client.models.generate_content(
+        model=settings.gemini_text_model,
+        contents=[
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_text(
+                        text=(
+                            "A family member sent this photo to an elderly relative. Describe what it "
+                            "shows in ONE short, warm sentence to be read aloud, starting with "
+                            "'It shows'. No guesses about who the people are."
+                        )
+                    ),
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                ],
+            )
+        ],
+    )
+    return (response.text or "").strip().replace("\n", " ")[:300]
+
+
+def summarize_messages(lines: list[str], elder_name: str) -> str:
+    """Short spoken catch-up of family messages that arrived while the elder was away."""
+    client = _get_client()
+    response = client.models.generate_content(
+        model=settings.gemini_text_model,
+        contents=(
+            f"These family messages arrived while {elder_name} was away from their companion "
+            "robot. Tell them what they missed in 2 to 4 short, warm spoken sentences, naming who "
+            "said what. Plain speech only: no lists, no emoji. Reply in the language most of the "
+            "messages use.\n\n" + "\n".join(lines)
+        ),
+    )
+    return (response.text or "").strip().replace("\n", " ")[:900]
+
+
+def summarize_social(lines: list[str]) -> str:
+    """One short spoken sentence giving the gist of several family social posts."""
+    client = _get_client()
+    response = client.models.generate_content(
+        model=settings.gemini_text_model,
+        contents=(
+            "These are recent Instagram posts from an elderly person's family. Say what they are "
+            "about in ONE short spoken sentence of at most 20 words, starting with 'They are "
+            "about' (or 'It is about' for a single post). No hashtags, no emoji, no list.\n\n"
+            + "\n".join(lines)
+        ),
+    )
+    return (response.text or "").strip().split("\n")[0][:200]

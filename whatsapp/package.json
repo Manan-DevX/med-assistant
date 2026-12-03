@@ -1,0 +1,18 @@
+{
+  "name": "sunny-whatsapp-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Links a WhatsApp account (like WhatsApp Web) and forwards one family group's messages to the Sunny backend.",
+  "scripts": {
+    "start": "node bridge.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "baileys": "7.0.0",
+    "pino": "^9.0.0",
+    "qrcode": "^1.5.4"
+  }
+}

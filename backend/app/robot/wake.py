@@ -24,7 +24,9 @@ from app.config import BASE_DIR
 log = logging.getLogger("app.robot.wake")
 
 MODELS_DIR = BASE_DIR / "models"
-MODEL_CANDIDATES = ["vosk-model-small-en-in-0.4", "vosk-model-small-en-us-0.15"]
+# en-us first: on Sunny's INMP441 it caught every "Sunny" (conf 0.94-1.0) where en-in caught 1 in 3.
+MODEL_CANDIDATES = ["vosk-model-small-en-us-0.15", "vosk-model-small-en-in-0.4"]
+GREETINGS = ("hey", "hi", "hello", "ok")
 WAKE_CONF = 0.75
 PARTIAL_STABLE_CHUNKS = 4
 SR = 16000
@@ -80,7 +82,7 @@ class WakeWordDetector:
         if not words:
             raise ValueError("empty wake name")
         phrase = " ".join(words)
-        grammar = json.dumps([f"hey {phrase}", phrase, "[unk]"])
+        grammar = json.dumps([f"{g} {phrase}" for g in GREETINGS] + [phrase, "[unk]"])
         rec = self._vosk.KaldiRecognizer(self._model, SR, grammar)
         rec.SetWords(True)
         with self._lock:
@@ -115,16 +117,16 @@ class WakeWordDetector:
                 seg = words[i : i + n]
                 conf = sum(float(w.get("conf", 0.0)) for w in seg) / n
                 if conf < WAKE_CONF:
-                    log.debug("Wake candidate rejected (conf %.2f)", conf)
+                    log.info("Wake candidate rejected (conf %.2f)", conf)
                     continue
                 start = float(seg[0].get("start", 0.0))
-                if i > 0 and tokens[i - 1] == "hey" and float(words[i - 1].get("conf", 0.0)) >= 0.5:
+                if i > 0 and tokens[i - 1] in GREETINGS and float(words[i - 1].get("conf", 0.0)) >= 0.5:
                     start = float(words[i - 1].get("start", start))
                 frac = self._speech_fraction(start - PRE_WINDOW_S[0], start - PRE_WINDOW_S[1])
                 if frac is not None and frac > PRE_MAX_SPEECH:
                     log.info("Wake candidate ignored (name heard inside a sentence)")
                     continue
-                phrase = " ".join(tokens[max(0, i - 1) : i + n]) if i > 0 and tokens[i - 1] == "hey" else " ".join(self.words)
+                phrase = " ".join(tokens[max(0, i - 1) : i + n]) if i > 0 and tokens[i - 1] in GREETINGS else " ".join(self.words)
                 return WakeHit(phrase=phrase, conf=conf, end_s=float(seg[-1].get("end", 0.0)), start_s=start)
         return None
 

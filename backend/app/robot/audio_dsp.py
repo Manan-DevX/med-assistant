@@ -134,6 +134,113 @@ def decode_audio_file(path: str) -> np.ndarray:
     return prepare_speaker(x, SR)
 
 
+def encode_ogg_opus(pcm: np.ndarray) -> bytes:
+    """int16 16 kHz mono -> OGG/Opus bytes (the format WhatsApp voice notes use)."""
+    import io
+
+    import av
+
+    x = np.asarray(pcm, dtype=np.float32) / 32768.0
+    x = peak_normalize(x.astype(np.float64), 0.9).astype(np.float32)
+    buf = io.BytesIO()
+    with av.open(buf, mode="w", format="ogg") as container:
+        stream = container.add_stream("libopus", rate=48000)
+        stream.bit_rate = 32000
+        stream.layout = "mono"
+        resampler = av.AudioResampler(format=stream.format.name, layout="mono", rate=48000)
+        frame = av.AudioFrame.from_ndarray(x.reshape(1, -1), format="flt", layout="mono")
+        frame.sample_rate = SR
+        fifo = av.AudioFifo()
+        for out in resampler.resample(frame) + resampler.resample(None):
+            fifo.write(out)
+        size = stream.frame_size or 960
+        while fifo.samples >= size:
+            for packet in stream.encode(fifo.read(size)):
+                container.mux(packet)
+        if fifo.samples:
+            for packet in stream.encode(fifo.read()):
+                container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+    return buf.getvalue()
+
+
+# ----------------------------------------------------------------- melodies (public-domain tunes)
+_NOTE = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+
+
+def _freq(note: str) -> float:
+    """'E5' / 'F#4' -> Hz (A4 = 440)."""
+    semis = _NOTE[note[0]] + (1 if "#" in note else 0) + 12 * (int(note[-1]) + 1)
+    return 440.0 * 2 ** ((semis - 69) / 12)
+
+
+def _tune(text: str) -> list[tuple[str, float]]:
+    """'E5:1 E5:1 E5:2' -> [(note, beats)]; '-' is a rest."""
+    out = []
+    for tok in text.split():
+        note, beats = tok.split(":")
+        out.append((note, float(beats)))
+    return out
+
+
+MELODIES: dict[str, tuple[int, list[tuple[str, float]]]] = {
+    "jingle_bells": (
+        200,
+        _tune(
+            "E5:1 E5:1 E5:2 E5:1 E5:1 E5:2 E5:1 G5:1 C5:1.5 D5:.5 E5:4 "
+            "F5:1 F5:1 F5:1.5 F5:.5 F5:1 E5:1 E5:1 E5:.5 E5:.5 E5:1 D5:1 D5:1 E5:1 D5:2 G5:2 "
+            "E5:1 E5:1 E5:2 E5:1 E5:1 E5:2 E5:1 G5:1 C5:1.5 D5:.5 E5:4 "
+            "F5:1 F5:1 F5:1.5 F5:.5 F5:1 E5:1 E5:1 E5:.5 E5:.5 G5:1 G5:1 F5:1 D5:1 C5:4"
+        ),
+    ),
+    "merry_christmas": (
+        170,
+        _tune(
+            "G4:1 C5:1 C5:.5 D5:.5 C5:.5 B4:.5 A4:1 A4:1 A4:1 D5:1 D5:.5 E5:.5 D5:.5 C5:.5 B4:1 G4:1 G4:1 "
+            "E5:1 E5:.5 F5:.5 E5:.5 D5:.5 C5:1 A4:1 G4:.5 G4:.5 A4:1 D5:1 B4:1 C5:3"
+        ),
+    ),
+    "happy_birthday": (
+        130,
+        _tune(
+            "G4:.75 G4:.25 A4:1 G4:1 C5:1 B4:2 G4:.75 G4:.25 A4:1 G4:1 D5:1 C5:2 "
+            "G4:.75 G4:.25 G5:1 E5:1 C5:1 B4:1 A4:2 F5:.75 F5:.25 E5:1 C5:1 D5:1 C5:3"
+        ),
+    ),
+    "twinkle_twinkle": (
+        130,
+        _tune(
+            "C5:1 C5:1 G5:1 G5:1 A5:1 A5:1 G5:2 F5:1 F5:1 E5:1 E5:1 D5:1 D5:1 C5:2 "
+            "G5:1 G5:1 F5:1 F5:1 E5:1 E5:1 D5:2 G5:1 G5:1 F5:1 F5:1 E5:1 E5:1 D5:2 "
+            "C5:1 C5:1 G5:1 G5:1 A5:1 A5:1 G5:2 F5:1 F5:1 E5:1 E5:1 D5:1 D5:1 C5:3"
+        ),
+    ),
+}
+
+
+def melody(name: str) -> np.ndarray:
+    """A built-in tune as bell-like notes -> int16 16 kHz, ready for the speaker."""
+    bpm, notes = MELODIES[name]
+    beat = 60.0 / bpm
+    total = sum(b for _, b in notes) * beat + 1.0
+    out = np.zeros(int(total * SR), dtype=np.float64)
+    t0 = 0.0
+    for note, beats in notes:
+        dur = beats * beat
+        if note != "-":
+            n = int((dur + 0.6) * SR)  # let each bell ring a little into the next note
+            t = np.arange(n) / SR
+            f = _freq(note)
+            tone = np.sin(2 * np.pi * f * t) + 0.45 * np.sin(2 * np.pi * 2 * f * t) + 0.2 * np.sin(2 * np.pi * 3 * f * t)
+            env = np.exp(-t * 4.5) * np.minimum(1.0, t / 0.004)
+            i = int(t0 * SR)
+            seg = (tone * env)[: out.size - i]
+            out[i : i + seg.size] += seg
+        t0 += dur
+    return float_to_int16(soft_clip(peak_normalize(out, 0.8), 0.9))
+
+
 def spk_frames(pcm: np.ndarray) -> list[bytes]:
     pcm = np.asarray(pcm, dtype="<i2")
     return [pcm[i : i + SPK_FRAME_SAMPLES].tobytes() for i in range(0, pcm.size, SPK_FRAME_SAMPLES)]

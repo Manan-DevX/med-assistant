@@ -108,6 +108,19 @@ export function RobotPanel({
     }
   }
 
+  // Keep the picture up for a while after the face is lost (looking away, bad light), so the
+  // view doesn't blink off and "reconnect" every few seconds during a conversation.
+  const seesSomeone = !!status?.connected && !!status?.presence;
+  const [cameraHold, setCameraHold] = useState(false);
+  useEffect(() => {
+    if (seesSomeone) {
+      setCameraHold(true);
+      return;
+    }
+    const t = setTimeout(() => setCameraHold(false), 45000);
+    return () => clearTimeout(t);
+  }, [seesSomeone]);
+
   // ---- backend unreachable ---------------------------------------------------
   if (!status) {
     return (
@@ -136,6 +149,7 @@ export function RobotPanel({
   const cfg = { ...status.config, ...(config ?? {}) };
   const connected = !!status.connected;
   const presence = connected && !!status.presence;
+  const showCamera = connected && (presence || cameraHold);
   const lastSeen = formatClock(status.last_seen_at);
   const rotation = cfg.camera_rotation ?? 90;
   const mirror = !!cfg.camera_mirror;
@@ -245,7 +259,7 @@ export function RobotPanel({
             Live view
           </CardTitle>
           <LiveCamera
-            show={presence}
+            show={showCamera}
             streamKey={`${rotation}-${mirror ? 1 : 0}-${status.port ?? "x"}`}
             placeholder={cameraPlaceholder}
             overlay={cameraOverlay}
@@ -355,6 +369,39 @@ export function RobotPanel({
           </div>
 
           <div className="flex flex-col gap-2">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-ink-faint">Listening</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <ToggleRow
+                label={`"Hey ${robotName}" wake word`}
+                help={
+                  (cfg.wake_word_enabled ?? true)
+                    ? `${robotName} answers when it hears its name`
+                    : "Off: only the TALK button or Listen now"
+                }
+                on={cfg.wake_word_enabled ?? true}
+                onChange={(v) =>
+                  run(() => saveConfig({ wake_word_enabled: v }), v ? "Wake word on" : "Wake word off")
+                }
+              />
+              <ToggleRow
+                label="Keep listening after a reply"
+                help={
+                  (cfg.followup_window_s ?? 6) > 0
+                    ? "You can answer without saying the name again"
+                    : "Off: one question, one answer"
+                }
+                on={(cfg.followup_window_s ?? 6) > 0}
+                onChange={(v) =>
+                  run(
+                    () => saveConfig({ followup_window_s: v ? 6 : 0 }),
+                    v ? "Follow-up listening on" : "Follow-up listening off",
+                  )
+                }
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2">
             <p className="text-[11px] font-medium uppercase tracking-wide text-ink-faint">Speaker volume</p>
             <VolumeControl
               value={cfg.volume}
@@ -421,6 +468,41 @@ function stateTone(state: string): "neutral" | "good" | "warn" | "bad" | "accent
   if (state === "offline") return "bad";
   if (state === "idle") return "good";
   return "accent";
+}
+
+function ToggleRow({
+  label,
+  help,
+  on,
+  onChange,
+}: {
+  label: string;
+  help: string;
+  on: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      onClick={() => onChange(!on)}
+      className="flex items-center justify-between gap-3 rounded-xl border border-line bg-cream px-3 py-2.5 text-left transition hover:bg-cream-soft"
+    >
+      <span className="flex flex-col">
+        <span className="text-sm font-medium text-ink">{label}</span>
+        <span className="text-[11px] text-ink-faint">{help}</span>
+      </span>
+      <span
+        className={`relative h-6 w-11 shrink-0 rounded-full transition ${on ? "bg-accent" : "bg-line"}`}
+        aria-hidden
+      >
+        <span
+          className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${on ? "left-[22px]" : "left-0.5"}`}
+        />
+      </span>
+    </button>
+  );
 }
 
 function SayBox({

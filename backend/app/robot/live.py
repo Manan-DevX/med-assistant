@@ -34,7 +34,7 @@ log = logging.getLogger("app.robot.live")
 LIVE_IN_RATE = 16000
 LIVE_OUT_RATE = 24000
 SEND_CHUNK_BYTES = 3200  # 100 ms of 16 kHz int16
-IDLE_TIMEOUT_S = 10.0
+IDLE_TIMEOUT_S = 8.0
 
 
 @dataclass
@@ -79,6 +79,29 @@ class StreamingSpeakerDSP:
         return np.clip(np.round(out * 32767.0), -32768, 32767).astype(np.int16)
 
 
+WHATSAPP_TOOLS = ("send_family_message", "record_voice_message", "play_family_voice_note", "play_melody")
+
+COMPANION_STYLE = (
+    " You are a companion first, not a help desk. Be warm, curious and a little playful: use "
+    "the person's name now and then, remember what they told you earlier in the conversation, "
+    "and when it fits end with one gentle question about their day, their family, their memories "
+    "or how they are feeling, so the chat keeps going. If they sound lonely or low, say so kindly "
+    "and offer something concrete: hearing a family voice note, sending the family a message, or "
+    "just talking. Never refuse a chat, a story or a joke. Answer in the language the person "
+    "speaks to you in (English, Hindi or a mix). "
+    "You CAN use the family WhatsApp group: read the latest messages (get_family_updates), send "
+    "a text for them (send_family_message), record and send their voice (record_voice_message) "
+    "and play a family member's voice note (play_family_voice_note). Never say you have no "
+    "access to WhatsApp or messages. "
+    "You love to sing. When asked for a song, a carol, a bhajan, a lullaby, a poem or a story, "
+    "do it happily and never say you cannot sing: actually sing the words with melody and "
+    "rhythm in your voice, one verse and a chorus (about 20 seconds), then stop and ask if they "
+    "want more. The 1-2 sentence limit does not apply to songs, poems and stories. For Jingle "
+    "Bells, We Wish You a Merry Christmas, Happy Birthday and Twinkle Twinkle, also call "
+    "play_melody so your chime plays the tune after you sing."
+)
+
+
 def build_instruction(
     robot_name: str | None,
     elder_name: str,
@@ -101,12 +124,14 @@ def build_instruction(
         "spoken sentences. Do not add disclaimers to ordinary answers; only the health safety "
         "rules above apply. At the start of every reply call set_expression with the face that "
         "fits what you are about to say. If the audio is silent, noise, or unintelligible, just "
-        "ask kindly for them to say it again.\n\n"
+        "ask kindly for them to say it again."
+        + COMPANION_STYLE
+        + "\n\n"
         f"Grounding facts:\n{grounding}\n\nRecent conversation:\n{history_text}"
     )
 
 
-def _tools(with_confirm: bool, with_family_updates: bool = False) -> list[types.Tool]:
+def _tools(with_confirm: bool, with_family_updates: bool = False, with_whatsapp: bool = False) -> list[types.Tool]:
     decls = [
         types.FunctionDeclaration(
             name="set_expression",
@@ -133,8 +158,11 @@ def _tools(with_confirm: bool, with_family_updates: bool = False) -> list[types.
             types.FunctionDeclaration(
                 name="get_family_updates",
                 description=(
-                    "Look up recent Instagram posts/updates from family members cached locally. "
-                    "Use when the person asks what a family member has been doing or posting."
+                    "Look up the latest messages from the family WhatsApp group and recent Instagram "
+                    "posts from family members. You DO have access to these: always call this when "
+                    "the person asks about WhatsApp, messages, the family group, Instagram, or what "
+                    "a family member has been saying, doing or posting. Then give a short spoken "
+                    "summary (who said what), not a word-by-word reading."
                 ),
                 parameters=types.Schema(
                     type="OBJECT",
@@ -144,6 +172,72 @@ def _tools(with_confirm: bool, with_family_updates: bool = False) -> list[types.
                             description="Optional family member name or relationship (e.g. granddaughter).",
                         )
                     },
+                ),
+            )
+        )
+    if with_whatsapp:
+        decls.append(
+            types.FunctionDeclaration(
+                name="send_family_message",
+                description=(
+                    "Send a short text message to the family WhatsApp group on the person's behalf. "
+                    "Use when they ask you to tell, ask or message their family (son, daughter, "
+                    "anyone) something. Write the message in their own words, first person. The "
+                    "result tells you whether it was sent."
+                ),
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={"text": types.Schema(type="STRING", description="The message to send.")},
+                    required=["text"],
+                ),
+            )
+        )
+        decls.append(
+            types.FunctionDeclaration(
+                name="record_voice_message",
+                description=(
+                    "Record the person's own voice and send it to the family WhatsApp group as a "
+                    "voice note. Use when they want to send a voice message, or want the family to "
+                    "hear their voice. After calling this, say only one short sentence telling them "
+                    "to speak after the beep - the recording starts right after you finish."
+                ),
+            )
+        )
+        decls.append(
+            types.FunctionDeclaration(
+                name="play_family_voice_note",
+                description=(
+                    "Play the most recent voice note a family member sent, so the person can hear "
+                    "their voice. Use when they say they miss someone or want to hear their son's, "
+                    "daughter's or anyone's voice. If one is found it plays right after you finish "
+                    "speaking, so just introduce it in one short sentence. If none is found, offer "
+                    "to send the family a message asking for a voice note."
+                ),
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "person_name": types.Schema(type="STRING", description="Optional name of the family member.")
+                    },
+                ),
+            )
+        )
+        decls.append(
+            types.FunctionDeclaration(
+                name="play_melody",
+                description=(
+                    "Play one of your built-in tunes on your chime, right after you finish "
+                    "speaking. Call this whenever the person asks you to sing or play one of "
+                    "these songs: sing a verse of the words yourself first, then the tune plays."
+                ),
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "song": types.Schema(
+                            type="STRING",
+                            enum=["jingle_bells", "merry_christmas", "happy_birthday", "twinkle_twinkle"],
+                        )
+                    },
+                    required=["song"],
                 ),
             )
         )
@@ -159,6 +253,7 @@ async def live_turn(
     on_confirm: Callable[[], Awaitable[dict]],
     on_family_updates: Callable[[str | None], Awaitable[dict]] | None = None,
     voice: str | None = None,
+    on_tool: Callable[[str, dict], Awaitable[dict]] | None = None,
 ) -> LiveResult:
     """Runs one Live turn. on_audio receives 16 kHz int16 chunks for the speaker as they arrive."""
     client = _get_client()
@@ -177,7 +272,11 @@ async def live_turn(
                 )
             )
         ),
-        tools=_tools(with_confirm, with_family_updates=on_family_updates is not None),
+        tools=_tools(
+            with_confirm,
+            with_family_updates=on_family_updates is not None,
+            with_whatsapp=on_tool is not None,
+        ),
     )
     result = LiveResult()
     dsp = StreamingSpeakerDSP()
@@ -206,6 +305,14 @@ async def live_turn(
                     msg = await asyncio.wait_for(stream.__anext__(), IDLE_TIMEOUT_S)
                 except StopAsyncIteration:
                     break
+                except asyncio.TimeoutError:
+                    # A long reply (a song, a story) arrives faster than real time and the
+                    # server only reports the turn complete much later: once audio is in hand
+                    # the reply is done as far as the speaker is concerned.
+                    if result.audio_s > 0:
+                        tool_pending = False
+                        break
+                    raise
                 if msg.tool_call and msg.tool_call.function_calls:
                     responses = []
                     for fc in msg.tool_call.function_calls:
@@ -222,6 +329,8 @@ async def live_turn(
                         elif fc.name == "get_family_updates" and on_family_updates is not None:
                             person_arg = (fc.args or {}).get("person_name")
                             resp = await on_family_updates(str(person_arg) if person_arg else None)
+                        elif on_tool is not None and fc.name in WHATSAPP_TOOLS:
+                            resp = await on_tool(fc.name, dict(fc.args or {}))
                         else:
                             resp = {"ok": False, "error": "unknown tool"}
                         responses.append(types.FunctionResponse(id=fc.id, name=fc.name, response=resp))

@@ -45,6 +45,14 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
     throw new Error("Can't reach the ElderCompanion server — is the backend running?");
   }
 
+  if (res.status === 401 && auth && typeof window !== "undefined") {
+    // The saved login has expired: send the caregiver back to the login page instead of
+    // leaving a dashboard that looks like the server is down.
+    clearToken();
+    if (!window.location.pathname.startsWith("/login")) window.location.href = "/login";
+    throw new Error("Your login has expired. Please sign in again.");
+  }
+
   if (!res.ok) {
     let detail: string = res.statusText || `Request failed (${res.status})`;
     try {

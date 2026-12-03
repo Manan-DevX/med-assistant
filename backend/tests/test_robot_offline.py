@@ -396,7 +396,7 @@ async def _controller_scenario():
     ctrl._tts = fake_tts  # type: ignore[assignment]
     gemini_calls = []
 
-    def fake_understand(audio, mime, history, elder, meds, robot_name=None, speaker=None, pending_reminder=None):
+    def fake_understand(audio, mime, history, elder, meds, robot_name=None, speaker=None, pending_reminder=None, **_kw):
         gemini_calls.append({"pending": pending_reminder, "speaker": speaker, "robot_name": robot_name, "bytes": len(audio)})
         assert audio[:4] == b"RIFF"
         return ConverseResult(
@@ -545,7 +545,13 @@ async def _controller_scenario():
                 s.close()
 
         mid = await asyncio.to_thread(add_msg)
+        # held while nobody is in front of the robot...
+        ctrl.vision.last_face_time = 0
         await manager.broadcast({"type": "family_message", "message_id": mid, "sender_name": "Priya"})
+        await asyncio.sleep(1.5)
+        assert "Message from Priya: Dinner at 8!" not in spoken
+        # ...and read out as soon as a face appears
+        ctrl.vision.last_face_time = time.monotonic() + 3600
         assert await _wait_for(lambda: "Message from Priya: Dinner at 8!" in spoken, 10)
 
         def played():
@@ -556,7 +562,26 @@ async def _controller_scenario():
                 s.close()
 
         assert await _wait_for(played, 5)
-        print("  family message: ok")
+        print("  family message (held until present): ok")
+
+        # --- 8b. several messages while away -> one spoken catch-up
+        ctrl.vision.last_face_time = 0
+        ids = [await asyncio.to_thread(add_msg) for _ in range(4)]
+        for i in ids:
+            await manager.broadcast({"type": "family_message", "message_id": i, "sender_name": "Priya"})
+        await asyncio.sleep(1.0)
+        ctrl.vision.last_face_time = time.monotonic() + 3600
+        assert await _wait_for(lambda: any(t.startswith("You have 4 new family messages") for t in spoken), 40), spoken[-3:]
+
+        def all_played():
+            s = SessionLocal()
+            try:
+                return all(s.get(Message, i).played_at is not None for i in ids)
+            finally:
+                s.close()
+
+        assert await _wait_for(all_played, 5)
+        print("  message catch-up digest: ok")
 
         # --- 9. status shape
         st = ctrl.status()
@@ -622,7 +647,7 @@ def test_server_endpoints():
         assert requests.get(f"{base}/api/robot/status?token={token}").status_code == 200
 
         cfg = requests.get(f"{base}/api/robot/config", headers=H).json()
-        assert cfg["robot_name"] == "Sunny" and cfg["camera_rotation"] == 90
+        assert cfg["robot_name"] == "Sunny" and cfg["camera_rotation"] == 270
         r = requests.put(f"{base}/api/robot/config", headers=H, json={"volume": 0.5, "followup_window_s": 5})
         assert r.status_code == 200 and r.json()["volume"] == 0.5
         assert requests.put(f"{base}/api/robot/config", headers=H, json={"volume": 0.9}).status_code == 400

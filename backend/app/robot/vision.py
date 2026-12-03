@@ -29,11 +29,15 @@ YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 SFACE_PATH = MODELS_DIR / "face_recognition_sface_2021dec.onnx"
 FACES_DIR = Path(os.environ.get("ROBOT_FACES_DIR") or (BASE_DIR / "faces"))
 
-VOTE_WINDOW = 5
+VOTE_WINDOW = 7
 VOTE_NEEDED = 3
+SWITCH_VOTES_NEEDED = 6  # of the last 7 frames, to replace the person already recognized
+UNKNOWN_FRAMES_TO_DROP = 40  # ~5 s at 8 fps of face-but-no-match before "With X" is dropped
+MATCH_MIN_LEAD = 0.05  # best person must beat the runner-up by this much (cosine)
 ENROLL_TARGET = 8
 ENROLL_MIN = 5
-ENROLL_SECONDS = 12.0
+ENROLL_SECONDS = 16.0
+ENROLL_MAX_SIMILARITY = 0.93  # a new sample this close to one already taken adds nothing
 MAX_SAMPLES_PER_PERSON = 60
 LOOK_MIN_INTERVAL_S = 0.2  # ~5 Hz
 LOOK_MIN_DELTA = 0.1
@@ -149,15 +153,25 @@ class FaceDB:
             return list(self.embeddings)
 
     def match(self, feat: np.ndarray) -> tuple[str | None, float]:
+        best, best_score, _ = self.match_margin(feat)
+        return best, best_score
+
+    def match_margin(self, feat: np.ndarray) -> tuple[str | None, float, float]:
+        """Best match, its score, and how far it is ahead of the next-best PERSON. A small lead
+        means two enrolled people look alike in this frame, so the frame should not count."""
         f = feat.reshape(-1).astype(np.float32)
         f = f / max(float(np.linalg.norm(f)), 1e-9)
-        best, best_score = None, -1.0
+        scores: list[tuple[float, str]] = []
         with self._lock:
             for name, arr in self.embeddings.items():
-                score = float(np.max(arr @ f))
-                if score > best_score:
-                    best, best_score = name, score
-        return best, best_score
+                sims = np.sort(arr @ f)[::-1]
+                # mean of the top 3 samples: one lucky sample must not decide who it is
+                scores.append((float(np.mean(sims[: min(3, sims.size)])), name))
+        if not scores:
+            return None, -1.0, 0.0
+        scores.sort(reverse=True)
+        lead = scores[0][0] - scores[1][0] if len(scores) > 1 else 1.0
+        return scores[0][1], scores[0][0], lead
 
 
 class VisionWorker:
@@ -201,6 +215,7 @@ class VisionWorker:
         self.score = 0.0
         self.last_recognized: dict[str, float] = {}  # name -> monotonic time
         self._votes: collections.deque[str | None] = collections.deque(maxlen=VOTE_WINDOW)
+        self._unknown_streak = 0
         self._prev_small: np.ndarray | None = None
         self._last_look = 0.0
         self._last_look_x: float | None = None
@@ -302,9 +317,9 @@ class VisionWorker:
             if names or (sess and not sess.done.is_set()):
                 feat = self.embed(img, main)
             if names and feat is not None:
-                best, best_score = self.faces.match(feat)
+                best, best_score, lead = self.faces.match_margin(feat)
                 score = best_score
-                label = best if best_score >= float(cfg.get("face_threshold", 0.36)) else None
+                label = best if best_score >= float(cfg.get("face_threshold", 0.36)) and lead >= MATCH_MIN_LEAD else None
             self._votes.append(label)
             if sess and not sess.done.is_set() and feat is not None:
                 self._enroll_frame(sess, feat, main, len(faces), now)
@@ -324,7 +339,24 @@ class VisionWorker:
         if len(faces):
             counts = collections.Counter(v for v in self._votes if v)
             winner = counts.most_common(1)[0] if counts else None
-            self.person = winner[0] if winner and winner[1] >= VOTE_NEEDED else None
+            if self.person is None:
+                if winner and winner[1] >= VOTE_NEEDED:
+                    self.person = winner[0]
+                    self._unknown_streak = 0
+            else:
+                # Sticky: the person in front does not change because of a few odd frames.
+                # Someone else must win a clear majority; "nobody" needs a long unknown run.
+                if winner and winner[0] != self.person and winner[1] >= SWITCH_VOTES_NEEDED:
+                    self.person = winner[0]
+                    self._unknown_streak = 0
+                elif label == self.person:
+                    self._unknown_streak = 0
+                else:
+                    self._unknown_streak += 1
+                    if self._unknown_streak >= UNKNOWN_FRAMES_TO_DROP:
+                        self.person = None
+                        self._unknown_streak = 0
+                        self._votes.clear()
             if self.person:
                 self.last_recognized[self.person] = now
             self.score = float(score)
@@ -386,6 +418,13 @@ class VisionWorker:
             return
         if now - sess.last_add < 0.25:
             return
+        # Eight copies of one pose make a brittle profile: only keep samples that add something.
+        unit = feat.reshape(-1) / max(float(np.linalg.norm(feat)), 1e-9)
+        if sess.feats and now < sess.deadline - 4.0:
+            prev = np.stack([f.reshape(-1) / max(float(np.linalg.norm(f)), 1e-9) for f in sess.feats])
+            if float(np.max(prev @ unit)) > ENROLL_MAX_SIMILARITY:
+                sess.message = "Slowly turn your head a little"
+                return
         sess.feats.append(feat)
         sess.last_add = now
         self._on_event("enroll_progress", {"name": sess.name, "samples": len(sess.feats), "target": ENROLL_TARGET})

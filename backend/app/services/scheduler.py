@@ -1,4 +1,5 @@
 import datetime
+import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import select
@@ -7,6 +8,8 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import Medication, ReminderEvent, ReminderStatus, now_local
 from app.services.ws_manager import manager
+
+log = logging.getLogger("app.services.scheduler")
 
 _scheduler = BackgroundScheduler()
 
@@ -134,8 +137,8 @@ def _sync_family_social() -> None:
     db = SessionLocal()
     try:
         sync_family_profiles(db)
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Instagram family sync failed: %s", exc.__class__.__name__)
     finally:
         db.close()
 

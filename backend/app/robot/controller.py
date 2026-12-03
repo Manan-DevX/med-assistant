@@ -41,7 +41,15 @@ from app.robot.config_store import VOLUME_HARD_CAP, config_store
 from app.robot.hub import DashboardHub, HubLogHandler
 from app.robot.link import T_JPG, T_JSON, T_LOG, T_MIC, T_SPK, RobotLink
 from app.services import apify_service, scheduler as scheduler_service
-from app.services.gemini_service import EXPRESSIONS, FamilySocialInfo, MedicationInfo, synthesize_speech, understand_and_reply
+from app.services.gemini_service import (
+    EXPRESSIONS,
+    FamilySocialInfo,
+    MedicationInfo,
+    summarize_messages,
+    summarize_social,
+    synthesize_speech,
+    understand_and_reply,
+)
 from app.services.ws_manager import manager as companion_manager
 
 log = logging.getLogger("app.robot.controller")
@@ -60,7 +68,9 @@ CAM_ACTIVE_HOLD_S = 20.0
 IDLE_EXPR_REVERT_S = 8.0
 SLEEPY_AFTER_S = 300.0
 MAX_FOLLOWUP_TURNS = 6
-MESSAGE_REPLAY_WINDOW_MIN = 30
+SOCIAL_RECENT_DAYS = 7  # only family posts this recent are mentioned on greeting
+DIGEST_MIN_MESSAGES = 4  # this many waiting messages get one spoken catch-up instead
+MESSAGE_REPLAY_WINDOW_MIN = 12 * 60  # unplayed messages this recent are re-queued after a restart
 
 
 def _setup_console_logging() -> None:
@@ -139,6 +149,7 @@ class Controller:
         self._greeted_at: dict[str, float] = {}
         self._arrival: tuple[str, float] | None = None
         self._cam_fps = 2
+        self._after_reply: tuple[str, dict | None] | None = None
         self._cam_active_at = 0.0
         self._last_state_json = ""
         self._last_db_poll = 0.0
@@ -544,10 +555,140 @@ class Controller:
         turns = 0
         while pcm is not None and turns < MAX_FOLLOWUP_TURNS:
             turns += 1
+            self._after_reply = None
             heard = await self._converse_once(pcm)
+            action, self._after_reply = self._after_reply, None
+            if action is not None:
+                await self._run_after_reply(action)
             if not heard:
                 break
             pcm = await self._followup_capture()
+
+    # ---------------------------------------------------------------- WhatsApp (elder -> family)
+    @staticmethod
+    def _wa_send(body: dict) -> tuple[bool, str]:
+        import httpx
+
+        try:
+            resp = httpx.post(f"{settings.whatsapp_bridge_url}/send", json=body, timeout=40.0)
+            data = resp.json() if resp.content else {}
+        except (httpx.HTTPError, ValueError):
+            return False, "The WhatsApp link is not running right now."
+        if resp.status_code >= 400:
+            return False, str(data.get("detail") or "WhatsApp could not send it.")
+        return True, str(data.get("group") or "the family group")
+
+    @staticmethod
+    def _find_voice_note(elder_id: int, person_name: str | None) -> dict | None:
+        db = SessionLocal()
+        try:
+            rows = db.execute(
+                select(Message)
+                .where(Message.elder_id == elder_id, Message.kind == MessageKind.audio, Message.audio_path.is_not(None))
+                .order_by(Message.id.desc())
+                .limit(30)
+            ).scalars().all()
+            rows = [m for m in rows if (settings.audio_upload_dir / m.audio_path).exists()]
+            if not rows:
+                return None
+            pick = rows[0]
+            words = [w for w in (person_name or "").lower().split() if len(w) > 2]
+            for m in rows:
+                if words and any(w in m.sender_name.lower() for w in words):
+                    pick = m
+                    break
+            return {
+                "id": pick.id,
+                "sender": pick.sender_name,
+                "when": pick.created_at.strftime("%b %d, %I:%M %p") if pick.created_at else "",
+                "path": str(settings.audio_upload_dir / pick.audio_path),
+            }
+        finally:
+            db.close()
+
+    async def _whatsapp_tool(self, name: str, args: dict, ctx: dict) -> dict:
+        if name == "send_family_message":
+            text = " ".join(str(args.get("text") or "").split())[:1000]
+            if not text:
+                return {"sent": False, "reason": "The message was empty."}
+            ok, detail = await asyncio.to_thread(self._wa_send, {"text": text})
+            log.info("WhatsApp text to family: %s (%s)", "sent" if ok else "NOT sent", detail)
+            if ok:
+                self.hub.publish({"type": "whatsapp_sent", "kind": "text", "text": text, "group": detail})
+                return {"sent": True, "group": detail}
+            return {"sent": False, "reason": detail}
+        if name == "record_voice_message":
+            self._after_reply = ("record", None)
+            return {"ok": True, "next": "Recording starts right after you finish speaking. Say one short sentence."}
+        if name == "play_family_voice_note":
+            person = str(args.get("person_name") or "") or None
+            found = await asyncio.to_thread(self._find_voice_note, ctx["elder_id"], person)
+            if found is None:
+                return {"found": False, "reason": "No family voice notes have arrived yet."}
+            self._after_reply = ("play", found)
+            return {"found": True, "from": found["sender"], "received": found["when"]}
+        if name == "play_melody":
+            song = str(args.get("song") or "")
+            if song not in audio_dsp.MELODIES:
+                return {"ok": False, "reason": "I don't have that tune."}
+            self._after_reply = ("melody", {"song": song})
+            return {"ok": True, "next": "The tune plays right after you finish singing."}
+        return {"ok": False, "error": "unknown tool"}
+
+    async def _run_after_reply(self, action: tuple[str, dict | None]) -> None:
+        kind, data = action
+        if kind == "melody" and data:
+            log.info("Playing melody: %s", data["song"])
+            self.text("Playing", data["song"].replace("_", " ").title(), icon="heart", ms=8000)
+            pcm = await asyncio.to_thread(audio_dsp.melody, data["song"])
+            await self.play(pcm, expression_after="happy")
+            return
+        if kind == "play" and data:
+            try:
+                pcm = await asyncio.to_thread(audio_dsp.decode_audio_file, data["path"])
+            except Exception as exc:
+                log.warning("Could not decode voice note: %s", exc.__class__.__name__)
+                pcm = None
+            if pcm is None or not pcm.size:
+                await self.say("I'm sorry, I couldn't play that voice note.", expression="sad")
+                return
+            log.info("Playing voice note %d from %s on request", data["id"], data["sender"])
+            self.text("Voice note from", data["sender"], icon="heart", ms=6000)
+            await self.play(pcm, expression_after="happy")
+            return
+        if kind == "record":
+            self.state = "listening"
+            self.tone("listen")
+            self.set_expression("listening")
+            self.led(LED_BLUE)
+            self.text("Recording", "speak now", icon="heart", ms=8000)
+            log.info("Recording a voice message for the family")
+            pcm = await self._capture(False, 8.0)
+            if pcm is None or len(pcm) < SR // 2:
+                await self.say("I didn't hear anything, so I haven't sent a message.", expression="neutral")
+                return
+            self.state = "thinking"
+            self.set_expression("thinking")
+            try:
+                wav = await asyncio.to_thread(audio_dsp.prepare_utterance, pcm)
+                x, _ = audio_dsp.read_wav(wav)
+                ogg = await asyncio.to_thread(audio_dsp.encode_ogg_opus, audio_dsp.float_to_int16(x))
+                import base64
+
+                ok, detail = await asyncio.to_thread(
+                    self._wa_send, {"audio_b64": base64.b64encode(ogg).decode("ascii")}
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                ok, detail = False, exc.__class__.__name__
+            log.info("WhatsApp voice note to family (%.1f s): %s (%s)", len(pcm) / SR, "sent" if ok else "NOT sent", detail)
+            if ok:
+                self.hub.publish({"type": "whatsapp_sent", "kind": "audio", "group": detail})
+                self.tone("ding")
+                await self.say("Done. Your voice message is on its way to the family.", expression="happy")
+            else:
+                await self.say("I'm sorry, I couldn't send your voice message just now.", expression="sad")
 
     def _load_context(self) -> dict:
         db = SessionLocal()
@@ -730,6 +871,10 @@ class Controller:
                     updates = apify_service.get_recent_family_updates(
                         db, ctx["elder_id"], person_name=person_name, limit=4
                     )
+                    if not updates and person_name:
+                        # Speech-to-text often spells names differently ("Ria" for "Riya"):
+                        # hand Gemini everything recent and let it pick the right person.
+                        updates = apify_service.get_recent_family_updates(db, ctx["elder_id"], limit=4)
                     return [
                         {
                             "member": u.member_name,
@@ -742,8 +887,29 @@ class Controller:
                 finally:
                     db.close()
 
+            def _messages() -> list[dict]:
+                db = SessionLocal()
+                try:
+                    rows = db.execute(
+                        select(Message)
+                        .where(Message.elder_id == ctx["elder_id"])
+                        .order_by(Message.id.desc())
+                        .limit(8)
+                    ).scalars().all()
+                    return [
+                        {
+                            "from": m.sender_name,
+                            "when": m.created_at.strftime("%b %d %I:%M %p") if m.created_at else "",
+                            "text": (m.content_text or "(voice note)")[:300],
+                        }
+                        for m in reversed(rows)
+                    ]
+                finally:
+                    db.close()
+
             items = await asyncio.to_thread(_fetch)
-            return {"updates": items}
+            msgs = await asyncio.to_thread(_messages)
+            return {"instagram_updates": items, "whatsapp_and_family_messages": msgs}
 
         try:
             res = await asyncio.wait_for(
@@ -755,8 +921,9 @@ class Controller:
                     on_expression=on_expression,
                     on_confirm=on_confirm,
                     on_family_updates=on_family_updates,
+                    on_tool=lambda name, args: self._whatsapp_tool(name, args, ctx),
                 ),
-                40,
+                90,
             )
         except asyncio.CancelledError:
             player.cancel()
@@ -1019,25 +1186,48 @@ class Controller:
         await asyncio.sleep(0.4)
         await self.say(self._greeting_text(person), expression="happy")
         if not self.pending:
-            upd = await asyncio.to_thread(self._pop_unshared_family_update)
-            if upd is not None:
-                prompt_line = (
-                    f"By the way, your {upd.relationship_label} {upd.member_name} posted on Instagram "
-                    f"recently: {upd.summary}"
-                )
-                await self.say(prompt_line, expression="happy")
+            await self._offer_family_updates()
+
+    async def _offer_family_updates(self) -> None:
+        """New family Instagram posts get ONE short mention and an offer, never a post-by-post
+        reading. The elder can say yes (or ask later) and the conversation fills in the details."""
+        updates = await asyncio.to_thread(self._pop_unshared_family_updates)
+        if not updates:
+            return
+        names = list(dict.fromkeys(u.member_name for u in updates))
+        who = names[0] if len(names) == 1 else f"{names[0]} and {len(names) - 1} more of the family"
+        count = "a new post" if len(updates) == 1 else f"{len(updates)} new posts"
+        gist = ""
+        try:
+            lines = [f"{u.member_name}: {u.summary}" for u in updates[:8]]
+            gist = await asyncio.wait_for(asyncio.to_thread(summarize_social, lines), 15)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("Could not summarize family posts: %s", exc.__class__.__name__)
+        line = f"By the way, {who} shared {count} on Instagram. {gist} Would you like to hear more?"
+        log.info("Offering %d family Instagram updates", len(updates))
+        if await self.say(" ".join(line.split()), expression="happy"):
+            await self._conversation(await self._followup_capture())
 
     @staticmethod
-    def _pop_unshared_family_update() -> apify_service.FamilyUpdateInfo | None:
+    def _pop_unshared_family_updates() -> list[apify_service.FamilyUpdateInfo]:
+        """All not-yet-mentioned posts, marked as mentioned in one go. Only recent ones are
+        returned: the backlog that arrives when a profile is first added stays quiet."""
+        cutoff = now_local() - datetime.timedelta(days=SOCIAL_RECENT_DAYS)
         db = SessionLocal()
         try:
             elder = db.execute(select(Elder)).scalars().first()
             if elder is None:
-                return None
-            upd = apify_service.get_next_unshared_update(db, elder.id)
-            if upd is not None:
+                return []
+            fresh = []
+            for upd in apify_service.get_recent_family_updates(db, elder.id, limit=50):
+                if upd.shared_already:
+                    continue
                 apify_service.mark_update_shared(db, upd.post_id)
-            return upd
+                if upd.posted_at is None or upd.posted_at >= cutoff:
+                    fresh.append(upd)
+            return fresh
         finally:
             db.close()
 
@@ -1097,6 +1287,43 @@ class Controller:
                 ok = await self.say(f"You have a voice message from {sender} on the dashboard.", expression="happy")
         if ok:
             await asyncio.to_thread(self._mark_played, message_id)
+
+    def _someone_present(self, cfg: dict) -> bool:
+        if not cfg.get("messages_wait_for_presence", True) or self.vision is None:
+            return True
+        return self.vision.presence(float(cfg.get("presence_timeout_s") or 8))
+
+    async def _digest_flow(self, message_ids: list[int]) -> None:
+        """Many messages piled up while the elder was away: one short catch-up, then voice notes."""
+        msgs = [m for m in [await asyncio.to_thread(self._load_message, i) for i in message_ids] if m]
+        if not msgs:
+            return
+        texts = [m for m in msgs if m["kind"] == MessageKind.text]
+        voices = [m for m in msgs if m["kind"] != MessageKind.text]
+        log.info("Catching up on %d family messages (%d voice notes)", len(msgs), len(voices))
+        self.text(f"{len(msgs)} new", "family messages", icon="heart", ms=6000)
+        self.set_expression("happy")
+        self.tone("hello")
+        await asyncio.sleep(0.4)
+        if texts:
+            lines = [f"{m['sender']}: {m['text']}" for m in texts]
+            try:
+                summary = await asyncio.wait_for(
+                    asyncio.to_thread(summarize_messages, lines, self.elder_name()), 30
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Could not summarize messages: %s", exc.__class__.__name__)
+                summary = ""
+            if not summary:  # no Gemini: read the latest few as they are
+                summary = " ".join(f"{m['sender']} said: {m['text']}." for m in texts[-3:])
+            ok = await self.say(f"You have {len(msgs)} new family messages. {summary}", expression="happy")
+            if ok:
+                for m in texts:
+                    await asyncio.to_thread(self._mark_played, m["id"])
+        for m in voices:
+            await self._message_flow(m["id"])
 
     def _recent_unplayed(self) -> list[int]:
         cutoff = now_local() - datetime.timedelta(minutes=MESSAGE_REPLAY_WINDOW_MIN)
@@ -1260,8 +1487,13 @@ class Controller:
                 self.start_flow("reminder", lambda r=rem: self._reminder_flow(r))
                 return
 
-        # 3) family messages
-        if self._jobs:
+        # 3) family messages: held until someone is in front of the robot, so they are heard
+        if self._jobs and self._someone_present(cfg):
+            if len(self._jobs) >= DIGEST_MIN_MESSAGES:
+                ids = [arg for kind, arg in self._jobs if kind == "message"]
+                self._jobs.clear()
+                self.start_flow("message", lambda: self._digest_flow(ids))
+                return
             kind, arg = self._jobs.popleft()
             if kind == "message":
                 self.start_flow("message", lambda: self._message_flow(arg))

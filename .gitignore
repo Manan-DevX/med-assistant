@@ -2,7 +2,7 @@
 backend/.venv/
 backend/__pycache__/
 backend/**/__pycache__/
-backend/*.db
+*.db
 backend/.env
 backend/audio_uploads/*
 !backend/audio_uploads/.gitkeep
@@ -26,3 +26,8 @@ Thumbs.db
 
 # Python bytecode anywhere
 __pycache__/
+
+# WhatsApp bridge: the linked-device login (as sensitive as a password) and local choice of group
+whatsapp/node_modules/
+whatsapp/auth/
+whatsapp/config.json

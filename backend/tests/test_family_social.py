@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.database import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Elder, FamilyMemberProfile, FamilySocialPost  # noqa: E402
+from app.models import Elder, FamilyMemberProfile  # noqa: E402
 from app.robot import live  # noqa: E402
 from app.seed import run_seed  # noqa: E402
 from app.services import apify_service  # noqa: E402

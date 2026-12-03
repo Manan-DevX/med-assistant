@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     apify_sync_interval_minutes: int = 360
     apify_results_limit: int = 5
 
+    # Local Node bridge (whatsapp/bridge.mjs) that reads the family WhatsApp group
+    whatsapp_bridge_url: str = "http://127.0.0.1:8787"
+
     database_url: str = "sqlite:///./eldercompanion.db"
 
     snooze_minutes: int = 10
@@ -33,7 +36,7 @@ class Settings(BaseSettings):
     reminder_missed_after_minutes: int = 15
 
     jwt_secret: str = "change-me-to-a-random-string"
-    jwt_expire_minutes: int = 1440
+    jwt_expire_minutes: int = 43200
     jwt_algorithm: str = "HS256"
 
     demo_caregiver_email: str = "demo@eldercompanion.ai"

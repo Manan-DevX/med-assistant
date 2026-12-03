@@ -1,3 +1,4 @@
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
@@ -113,6 +114,9 @@ async def sync_profiles(
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (httpx.HTTPError, TimeoutError) as exc:
+        # Apify down, slow, or rejecting the token: a readable message instead of a bare 500.
+        raise HTTPException(status_code=502, detail=f"Instagram sync failed: {exc}") from exc
     return FamilySyncResult(**res)
 
 

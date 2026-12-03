@@ -26,7 +26,7 @@ DEFAULTS: dict[str, Any] = {
     "serial_port": "auto",
     "baud": 2000000,
     "volume": 0.6,
-    "mic_gain": 8,
+    "mic_gain": 32,  # measured: gain 8 left speech at -45 dBFS, too quiet for the wake word
     "noise_floor": 0.0,
     "vad_margin_db": 8,
     "camera_rotation": 270,  # this robot: head points right in raw frames
@@ -42,6 +42,8 @@ DEFAULTS: dict[str, Any] = {
     "reminder_repeat_minutes": 2,
     "reminder_max_attempts": 3,
     "led_enabled": True,
+    # Family messages (dashboard + WhatsApp) wait until someone is in front of the robot
+    "messages_wait_for_presence": True,
     "setup_complete": False,
 }
 
@@ -129,6 +131,7 @@ VALIDATORS = {
     "reminder_repeat_minutes": _num(0.25, 120),
     "reminder_max_attempts": _num(1, 20, integer=True),
     "led_enabled": _bool,
+    "messages_wait_for_presence": _bool,
     "setup_complete": _bool,
 }
 
